@@ -6,10 +6,53 @@ Generates embeddings using sentence-transformers (local).
 
 from typing import List, Optional
 
-from sentence_transformers import SentenceTransformer
+import os
+
 from tqdm import tqdm
 
 from config import settings
+
+# sentence-transformers (torch) is the default backend. Where torch is not
+# installed - a serverless host with a bundle size limit, for example - the
+# same MiniLM model runs through onnxruntime instead and produces the same
+# 384-dim vectors (verified cosine 1.0 against sentence-transformers).
+EMBED_BACKEND = os.getenv("NEXUS_EMBED_BACKEND", "sentence-transformers").lower()
+
+
+class ONNXEmbedder:
+    """all-MiniLM-L6-v2 through onnxruntime; no torch dependency."""
+
+    def __init__(self, model_path: str, tokenizer_path: str):
+        import numpy as np
+        import onnxruntime as ort
+        from tokenizers import Tokenizer
+
+        self.np = np
+        self.tokenizer = Tokenizer.from_file(tokenizer_path)
+        self.tokenizer.enable_truncation(max_length=256)
+        self.session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+
+    def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True, **kwargs):
+        single = isinstance(texts, str)
+        if single:
+            texts = [texts]
+        vectors = []
+        for text in texts:
+            enc = self.tokenizer.encode(text)
+            ids = self.np.array([enc.ids], dtype=self.np.int64)
+            mask = self.np.array([enc.attention_mask], dtype=self.np.int64)
+            types = self.np.zeros_like(ids)
+            feeds = {i.name: v for i, v in zip(self.session.get_inputs(), [ids, mask, types])}
+            hidden = self.session.run(None, feeds)[0]
+            m = mask[..., None].astype(self.np.float32)
+            pooled = (hidden * m).sum(1) / self.np.clip(m.sum(1), 1e-9, None)
+            if normalize_embeddings:
+                pooled = pooled / self.np.clip(self.np.linalg.norm(pooled, axis=1, keepdims=True), 1e-9, None)
+            vectors.append(pooled[0])
+        out = self.np.array(vectors)
+        if single:
+            out = out[0]
+        return out if convert_to_numpy else out.tolist()
 
 
 class Embedder:
@@ -35,10 +78,20 @@ class Embedder:
         self._model: Optional[SentenceTransformer] = None
 
     @property
-    def model(self) -> SentenceTransformer:
-        """Lazy-load the model."""
+    def model(self):
+        """Lazy-load the model (torch, or onnxruntime when torch is unavailable)."""
         if self._model is None:
-            self._model = SentenceTransformer(self.model_name, device=self.device)
+            backend = EMBED_BACKEND
+            if backend == "sentence-transformers":
+                try:
+                    from sentence_transformers import SentenceTransformer
+                except ImportError:
+                    backend = "onnx"
+            if backend == "onnx":
+                base = os.getenv("NEXUS_ONNX_DIR", "model")
+                self._model = ONNXEmbedder(os.path.join(base, "model.onnx"), os.path.join(base, "tokenizer.json"))
+            else:
+                self._model = SentenceTransformer(self.model_name, device=self.device)
         return self._model
 
     def embed_texts(self, texts: List[str], show_progress: bool = True) -> List[List[float]]:

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXUS - financial document intelligence</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:#0b0d12; color:#e6e8ee; }
+  header { padding:22px 24px 10px; border-bottom:1px solid #1d2230; }
+  h1 { margin:0; font-size:19px; letter-spacing:.2px; }
+  .sub { color:#8b93a7; font-size:13px; margin-top:4px; }
+  main { max-width:860px; margin:0 auto; padding:22px 18px 60px; }
+  .row { display:flex; gap:10px; }
+  textarea { flex:1; min-height:64px; resize:vertical; background:#12151d; color:#e6e8ee; border:1px solid #232a3a; border-radius:10px; padding:12px; font:inherit; }
+  button { background:#3b82f6; color:#fff; border:0; border-radius:10px; padding:0 20px; font-weight:600; cursor:pointer; }
+  button:disabled { background:#2b3346; cursor:default; }
+  .examples { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 20px; }
+  .chip { background:#151a24; border:1px solid #232a3a; color:#aab3c5; border-radius:999px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  .card { background:#10131a; border:1px solid #1e2432; border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+  .badges { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .badge { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid #2a3244; color:#9aa4b8; }
+  .ok { border-color:#1f5f46; color:#5ad19a; background:#0d1f18; }
+  .warn { border-color:#6b4b16; color:#f0b95c; background:#1f1709; }
+  .answer { white-space:pre-wrap; }
+  .src { border-top:1px solid #1b2130; padding-top:10px; margin-top:10px; font-size:13px; color:#a7b0c2; }
+  .src b { color:#cfd6e6; }
+  .meta { color:#6f7a90; font-size:12px; margin-top:8px; }
+  .err { color:#f0857a; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NEXUS</h1>
+  <div class="sub">Agentic RAG over financial filings - hybrid retrieval (pgvector + BM25 + graph + SQL), ReAct agent, PII and faithfulness guardrails.</div>
+</header>
+<main>
+  <div class="row">
+    <textarea id="q" placeholder="Ask about the filings, e.g. what drove revenue growth and what risks were flagged"></textarea>
+    <button id="go">Ask</button>
+  </div>
+  <div class="examples" id="examples"></div>
+  <div id="out"></div>
+</main>
+<script>
+const examples = [
+  "What were the main revenue drivers?",
+  "Which risks did the company flag?",
+  "Compare gross margin across the filings",
+  "How much did operating expenses change?"
+];
+const ex = document.getElementById('examples');
+examples.forEach(t => {
+  const b = document.createElement('div');
+  b.className = 'chip'; b.textContent = t;
+  b.onclick = () => { document.getElementById('q').value = t; };
+  ex.appendChild(b);
+});
+const out = document.getElementById('out');
+const go = document.getElementById('go');
+function esc(s){ return (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+go.onclick = async () => {
+  const q = document.getElementById('q').value.trim();
+  if (!q) return;
+  go.disabled = true; out.innerHTML = '<div class="card">Thinking...</div>';
+  try {
+    const r = await fetch('/api/v1/ask', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({query:q}) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'request failed');
+    render(d);
+  } catch (e) {
+    out.innerHTML = '<div class="card err">' + esc(e.message) + '</div>';
+  } finally { go.disabled = false; }
+};
+function render(d) {
+  const g = (d.guardrails && d.guardrails.output) || {};
+  const gi = (d.guardrails && d.guardrails.input) || {};
+  const faith = (g.faithfulness !== undefined) ? g.faithfulness : '-';
+  const grounded = g.grounded;
+  const badges = [
+    `<span class="badge ${grounded ? 'ok' : 'warn'}">faithfulness ${faith}${grounded ? ' - grounded' : ' - below gate'}</span>`,
+    `<span class="badge">query type: ${esc(d.query_type || '-')}</span>`,
+    `<span class="badge">${d.latency_ms} ms</span>`
+  ];
+  if (gi.pii_entities && gi.pii_entities.length) badges.push(`<span class="badge warn">${gi.pii_entities.length} PII span(s) redacted</span>`);
+  if (d.trajectory && d.trajectory.tools_used && d.trajectory.tools_used.length)
+    badges.push(`<span class="badge">tools: ${esc(d.trajectory.tools_used.join(', '))}</span>`);
+  let srcs = '';
+  (d.sources || []).slice(0,4).forEach((s,i) => {
+    srcs += `<div class="src"><b>[${i+1}]</b> ${esc(s.company || 'document')} ${s.year || ''}`
+         + (s.page_number ? ` - page ${s.page_number}` : '')
+         + `<div>${esc((s.text||'').slice(0,320))}...</div></div>`;
+  });
+  out.innerHTML = `<div class="card"><div class="badges">${badges.join('')}</div>
+    <div class="answer">${esc(d.answer)}</div>${srcs}
+    <div class="meta">guardrails: input PII/injection screen, output grounding gate ${g.threshold || 0.75}</div></div>`;
+}
+</script>
+</body>
+</html>

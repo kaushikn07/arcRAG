@@ -47,7 +47,7 @@ class SemanticSearchTool(BaseTool):
             from ingestion.embedder import embed_single
             
             # Generate embedding for the query
-            query_embedding = await embed_single(input_str)
+            query_embedding = embed_single(input_str)
             
             # Run hybrid retrieval
             results = await hybrid_retrieve(input_str, query_embedding, top_k=5)

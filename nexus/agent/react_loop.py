@@ -143,7 +143,7 @@ class ReActAgent:
                 )
             
             # Check for action loops
-            action_key = (action.lower(), action_input.lower().strip())
+            action_key = (action.lower(), (action_input or "").lower().strip())
             if action_key in action_history:
                 # Inject warning about repeating actions
                 observation = (
