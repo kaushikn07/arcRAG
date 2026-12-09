@@ -66,6 +66,11 @@ def _number_supported(number, ctx_values: set) -> bool:
             continue
         if abs(candidate - number) / max(abs(candidate), 1.0) <= 0.005:
             return True
+        # filings print tables "in millions" or "in thousands": 58,471 in the table is $58,471 million
+        for scale in (1e3, 1e6, 1e9):
+            scaled = candidate * scale
+            if abs(scaled - number) / max(abs(scaled), 1.0) <= 0.001:
+                return True
     return False
 
 
